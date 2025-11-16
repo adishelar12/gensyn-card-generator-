@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Gensyn Node Card Generator (All features)</title>
+  <meta name="description" content="Gensyn Node Card Generator — embedded logo, QR share, auto-scaling text, font choices, mobile export.">
+
+  <!-- Tailwind CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- QR code lib -->
+  <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.1/build/qrcode.min.js"></script>
+
+  <style>
+    input[type="file"]{display:none;}
+    @keyframes gensynShift{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}
+    .no-select{-webkit-user-select:none;-moz-user-select:none;user-select:none}
+    @media (max-width:640px){ .touch-lg{padding:12px 14px;font-size:15px} .preview-card{width:92vw!important;height:56vw!important} }
+  </style>
+</head>
+<body class="bg-gray-900 text-gray-100">
+<div id="root" class="min-h-screen"></div>
+
+<!-- React + Babel UMD -->
+<script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+/* ---------- Config & Helpers ---------- */
+const PRESETS = [
+  { title: "Aurora Grid", c1: "#0f172a", c2: "#0ea5e9" },
+  { title: "Neon Node", c1: "#060b21", c2: "#7c3aed" },
+  { title: "Synthwave", c1: "#0f172a", c2: "#ff4d6d" },
+  { title: "Green Compute", c1: "#062e16", c2: "#8ef08e" },
+  { title: "Twilight Mesh", c1: "#1f0536", c2: "#4b39f7" },
+];
+
+const FONTS = [
+  { key: "system", label: "System UI", css: "system-ui, -apple-system, 'Segoe UI', Roboto" },
+  { key: "inter", label: "Inter", css: "'Inter', system-ui, -apple-system, 'Segoe UI', Roboto" },
+  { key: "space", label: "Space Grotesk", css: "'Space Grotesk', system-ui, -apple-system" },
+  { key: "mono", label: "Monospace", css: "ui-monospace, SFMono-Regular, Menlo, Monaco, 'Roboto Mono'"}
+];
+
+const STORAGE_KEY = "gensyn_node_card_v2";
+const UID = ()=>Date.now()+Math.floor(Math.random()*9999);
+async function copyToClipboard(text){ try{ await navigator.clipboard.writeText(text); return true; }catch{ return false; } }
+function saveLocal(obj){ try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(obj)); }catch{} }
+function loadLocal(){ try{ const v = localStorage.getItem(STORAGE_KEY); return v?JSON.parse(v):null; }catch{ return null; } }
+function loadStateFromHash(){ try{ const h = location.hash||""; const m = h.match(/state=([^&]+)/); if(!m) return null; return JSON.parse(decodeURIComponent(atob(m[1]))); }catch{ return null; } }
+
+/* ---------- Inline SVG logo fallback ---------- */
+const INLINE_LOGO_SVG = `data:image/svg+xml;utf8,
+<svg xmlns='http://www.w3.org/2000/svg' width='128' height='128' viewBox='0 0 24 24'>
+  <rect x='0' y='0' width='24' height='24' rx='4' fill='%235850ee'/>
+  <g transform='translate(3,3)' stroke='white' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'>
+    <path d='M2 11h14M9 2v14' fill='none' />
+  </g>
+</svg>`;
+
+/* ---------- App ---------- */
+function App(){
+  // initial state (hash -> local -> defaults)
+  const fromHash = loadStateFromHash();
+  const local = loadLocal();
+  const defaults = {
+    id: UID(),
+    name: "Ada Shelar",
+    role: "Node Builder",
+    handle: "@yourhandle",
+    tag: "Running nodes, building cool stuff",
+    c1: "#0f172a",
+    c2: "#0ea5e9",
+    preset: "Aurora Grid",
+    avatarType: "circle",
+    avatarColor: "#ffffff",
+    avatarImg: null,
+    fontKey: "system"
+  };
+  const initial = fromHash || (local || defaults);
+
+  const [state, setState] = useState(initial);
+  const [uiMsg, setUiMsg] = useState("");
+  const [logoSrc, setLogoSrc] = useState(null);
+  const [qrDataUrl, setQrDataUrl] = useState("");
+  const [downloadSize, setDownloadSize] = useState("1600x1000");
+  const fileRef = useRef();
+  const importRef = useRef();
+
+  useEffect(()=>{ saveLocal(state); }, [state]);
+
+  // try to load gensyn_logo_resized.png if present (graceful fallback to inline SVG)
+  useEffect(()=>{
+    const img = new Image();
+    img.onload = ()=> setLogoSrc("./gensyn_logo_resized.png");
+    img.onerror = ()=> setLogoSrc(INLINE_LOGO_SVG);
+    img.src = "./gensyn_logo_resized.png";
+  },[]);
+
+  // apply preset
+  function applyPreset(p){ setState(s=>({...s, c1:p.c1, c2:p.c2, preset:p.title})); }
+
+  // handle avatar upload
+  function handleAvatarUpload(e){
+    const f = e.target.files?.[0]; if(!f) return;
+    const r = new FileReader();
+    r.onload = ()=>{ setState(s=>({...s, avatarImg: r.result})); fileRef.current.value = null; };
+    r.readAsDataURL(f);
+  }
+
+  // generate QR code for the current share link
+  async function generateQR(){
+    try{
+      const encoded = btoa(encodeURIComponent(JSON.stringify(state)));
+      const url = location.origin + location.pathname + "#state=" + encoded;
+      const dataUrl = await QRCode.toDataURL(url, { margin:1, scale:8 });
+      setQrDataUrl(dataUrl);
+      setUiMsg("QR generated");
+      setTimeout(()=>setUiMsg(""),1400);
+    }catch(e){ setUiMsg("QR failed"); setTimeout(()=>setUiMsg(""),1400); }
+  }
+
+  // share link (copy)
+  async function shareLink(){
+    try{
+      const encoded = btoa(encodeURIComponent(JSON.stringify(state)));
+      const url = location.origin + location.pathname + "#state=" + encoded;
+      const ok = await copyToClipboard(url);
+      if(ok) setUiMsg("Share link copied");
+      else window.prompt("Copy link:", url);
+      setTimeout(()=>setUiMsg(""),1400);
+    }catch(e){ setUiMsg("Share failed"); setTimeout(()=>setUiMsg(""),1400); }
+  }
+
+  // import JSON from textarea
+  function importJSON(){
+    const txt = importRef.current.value.trim(); if(!txt) return alert("Paste JSON first");
+    try{
+      const parsed = JSON.parse(txt);
+      setState({...parsed, id: UID()});
+      importRef.current.value = "";
+      alert("Imported");
+    }catch(e){ alert("Invalid JSON"); }
+  }
+
+  // import file .json
+  function handleFileImport(e){
+    const f = e.target.files?.[0]; if(!f) return;
+    const r = new FileReader();
+    r.onload = ()=>{ try{ const parsed = JSON.parse(r.result); setState({...parsed, id: UID()}); alert("Imported file"); }catch{ alert("Invalid file"); } };
+    r.readAsText(f);
+  }
+
+  // auto-scale: measure text and return font size that fits width; provide max/min
+  function fitFontToWidth(ctx, text, maxWidth, maxSize, minSize, fontCss){
+    let size = maxSize;
+    ctx.font = `${size}px ${fontCss}`;
+    while(size > minSize && ctx.measureText(text).width > maxWidth){
+      size -= 2;
+      ctx.font = `${size}px ${fontCss}`;
+    }
+    return size;
+  }
+
+  // canvas exporter with auto-scaling fonts & font choice
+  async function downloadCard(sizeStr){
+    try{
+      const [W,H] = sizeStr.split("x").map(Number);
+      const canvas = document.createElement('canvas'); canvas.width=W; canvas.height=H;
+      const ctx = canvas.getContext('2d');
+
+      // background gradient
+      const g = ctx.createLinearGradient(0,0,W,H); g.addColorStop(0, state.c1); g.addColorStop(1, state.c2);
+      ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+
+      // faint grid
+      ctx.globalAlpha = 0.07; ctx.fillStyle = "#000";
+      const step = Math.max(28, Math.round(W/20));
+      for(let x=0;x<W;x+=step) ctx.fillRect(x,0,1,H);
+      for(let y=0;y<H;y+=step) ctx.fillRect(0,y,W,1);
+      ctx.globalAlpha = 1;
+
+      // card area
+      const pad = Math.round(Math.min(W,H)*0.06);
+      const cardW = W - pad*2, cardH = H - pad*2, cardX=pad, cardY=pad;
+      ctx.fillStyle = "rgba(0,0,0,0.18)"; roundRect(ctx, cardX, cardY, cardW, cardH, Math.round(pad*0.4), true);
+
+      // avatar
+      const avatarX = cardX + Math.round(cardW*0.12);
+      const avatarY = cardY + Math.round(cardH/2);
+      const avatarR = Math.round(Math.min(cardW,cardH)*0.16);
+
+      if(state.avatarImg){
+        const img = await loadImage(state.avatarImg);
+        const tmp = document.createElement('canvas'); tmp.width=avatarR*2; tmp.height=avatarR*2;
+        const tctx = tmp.getContext('2d'); tctx.fillStyle = state.avatarColor; tctx.fillRect(0,0,tmp.width,tmp.height);
+        const s = Math.max(tmp.width/img.width, tmp.height/img.height);
+        tctx.drawImage(img, (tmp.width - img.width*s)/2, (tmp.height - img.height*s)/2, img.width*s, img.height*s);
+        ctx.save(); ctx.beginPath(); ctx.arc(avatarX, avatarY, avatarR,0,Math.PI*2); ctx.closePath(); ctx.clip();
+        ctx.drawImage(tmp, avatarX-avatarR, avatarY-avatarR); ctx.restore();
+      }else{
+        // backdrop ring
+        ctx.beginPath(); ctx.arc(avatarX, avatarY, avatarR+Math.round(avatarR*0.08), 0, Math.PI*2); ctx.closePath(); ctx.fillStyle="rgba(255,255,255,0.08)"; ctx.fill();
+        ctx.fillStyle = state.avatarColor || "#fff";
+        if(state.avatarType==="circle"){ ctx.beginPath(); ctx.arc(avatarX, avatarY, avatarR,0,Math.PI*2); ctx.fill(); }
+        else if(state.avatarType==="square"){ ctx.fillRect(avatarX-avatarR, avatarY-avatarR, avatarR*2, avatarR*2); }
+        else if(state.avatarType==="hex"){
+          const r = avatarR; const a = Math.PI/3;
+          ctx.beginPath(); for(let i=0;i<6;i++){ const ang=a*i - Math.PI/2; const vx = avatarX + Math.cos(ang)*r; const vy = avatarY + Math.sin(ang)*r; if(i===0) ctx.moveTo(vx,vy); else ctx.lineTo(vx,vy); } ctx.closePath(); ctx.fill();
+        } else if(state.avatarType==="ring"){
+          ctx.beginPath(); ctx.arc(avatarX, avatarY, avatarR, 0, Math.PI*2); ctx.fill();
+          ctx.globalCompositeOperation = 'destination-out'; ctx.beginPath(); ctx.arc(avatarX, avatarY, Math.round(avatarR*0.55),0,Math.PI*2); ctx.fill(); ctx.globalCompositeOperation='source-over';
+        }
+      }
+
+      // text block sizing/fitting
+      const textX = cardX + Math.round(cardW*0.34);
+      const textY = cardY + Math.round(cardH*0.22);
+      const fontCss = (FONTS.find(f=>f.key===state.fontKey)?.css) || FONTS[0].css;
+
+      // Name - auto scale to width
+      ctx.fillStyle = "#fff";
+      let nameMaxW = Math.round(cardW*0.5);
+      let nameSize = fitFontToWidth(ctx, state.name||"", nameMaxW, Math.max(64, Math.floor(W/24)), 18, fontCss);
+      ctx.font = `bold ${nameSize}px ${fontCss}`; ctx.fillText(state.name||"", textX, textY);
+
+      // Role
+      let roleSize = Math.max(20, Math.floor(nameSize*0.45));
+      ctx.font = `600 ${roleSize}px ${fontCss}`; ctx.fillStyle="rgba(255,255,255,0.95)"; ctx.fillText(state.role||"", textX, textY + Math.round(nameSize*1.05));
+
+      // handle
+      let handleSize = Math.max(14, Math.floor(nameSize*0.35));
+      ctx.font = `${handleSize}px ${fontCss}`; ctx.fillStyle="rgba(255,255,255,0.78)"; ctx.fillText(state.handle||"", textX, textY + Math.round(nameSize*1.8));
+
+      // tag (wrapped)
+      if(state.tag){
+        ctx.fillStyle="rgba(255,255,255,0.82)"; ctx.font = `${Math.max(12, Math.floor(nameSize*0.28))}px ${fontCss}`;
+        wrapText(ctx, state.tag, textX, textY + Math.round(nameSize*2.6), Math.round(cardW*0.46), Math.max(18, Math.floor(nameSize*0.32)));
+      }
+
+      // gensyn label bottom-right
+      ctx.fillStyle="rgba(255,255,255,0.85)"; ctx.font = `${Math.max(12, Math.floor(W/64))}px ${fontCss}`;
+      ctx.fillText("Gensyn", cardX + cardW - Math.round(W*0.08), cardY + cardH - Math.round(W*0.06));
+
+      // download
+      const url = canvas.toDataURL("image/png");
+      const a = document.createElement('a'); a.href=url; a.download = `${(state.name||"gensyn-node").replace(/\s+/g,"-")}-card-${W}x${H}.png`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setUiMsg("Downloaded"); setTimeout(()=>setUiMsg(""),1400);
+    }catch(e){ console.error(e); alert("Export failed"); }
+  }
+
+  // utilities for canvas
+  function roundRect(ctx,x,y,w,h,r,fill){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); if(fill) ctx.fill(); }
+  function wrapText(ctx, text, x, y, maxWidth, lineHeight){ const words = text.split(' '); let line=''; for(let n=0;n<words.length;n++){ const testLine = line + words[n] + ' '; const testWidth = ctx.measureText(testLine).width; if(testWidth > maxWidth && n>0){ ctx.fillText(line, x, y); line = words[n] + ' '; y += lineHeight; } else line = testLine; } ctx.fillText(line, x, y); }
+  function loadImage(src){ return new Promise((res,rej)=>{ const img=new Image(); img.crossOrigin='anonymous'; img.onload=()=>res(img); img.onerror=()=>rej(); img.src=src; }); }
+
+  // copy CSS
+  async function copyCSS(){
+    const css = `background: linear-gradient(135deg, ${state.c1}, ${state.c2});`;
+    const ok = await copyToClipboard(css);
+    setUiMsg(ok?"CSS copied":"Copy failed"); setTimeout(()=>setUiMsg(""),1200);
+  }
+
+  // export JSON (clipboard)
+  async function exportJSON(){
+    const payload = JSON.stringify(state, null, 2); const ok = await copyToClipboard(payload);
+    setUiMsg(ok?"JSON copied":"Copy failed"); setTimeout(()=>setUiMsg(""),1200);
+  }
+
+  // share and QR helpers done above
+
+  // UI render
+  return (
+    <div className="min-h-screen flex items-start justify-center py-6 px-3">
+      <div className="w-full max-w-4xl">
+        {/* Header */}
+        <div className="flex items-center justify-between mb-6">
+          <div className="flex items-center gap-3">
+            <div className="w-12 h-12 bg-gradient-to-br from-indigo-600 to-sky-400 rounded-lg flex items-center justify-center shadow">
+              <img src={logoSrc||INLINE_LOGO_SVG} alt="logo" className="w-7 h-7 object-contain" onError={(e)=>e.target.src=INLINE_LOGO_SVG}/>
+            </div>
+            <div>
+              <h1 className="text-lg sm:text-2xl font-extrabold">Gensyn Node Card Generator</h1>
+              <p className="text-xs text-gray-400">All features: embedded logo, QR share, auto-scale text & fonts, mobile exports</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button onClick={copyCSS} className="px-3 py-2 rounded bg-gray-800 text-sm touch-lg">Copy CSS</button>
+            <button onClick={generateQR} className="px-3 py-2 rounded bg-gray-800 text-sm touch-lg">Generate QR</button>
+            <button onClick={shareLink} className="px-3 py-2 rounded bg-gray-800 text-sm touch-lg">Share</button>
+            <button onClick={()=>{ localStorage.removeItem(STORAGE_KEY); setState({...defaults, id: UID()}); setUiMsg("Reset"); setTimeout(()=>setUiMsg(""),1200); }} className="px-3 py-2 rounded bg-red-700 text-sm touch-lg">Reset</button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {/* Left controls */}
+          <div className="md:col-span-1 bg-gray-800 rounded-lg p-4">
+            <label className="text-xs text-gray-400">Name</label>
+            <input value={state.name} onChange={e=>setState({...state,name:e.target.value})} className="w-full p-2 rounded bg-gray-900 text-white text-sm mb-2"/>
+
+            <label className="text-xs text-gray-400">Role</label>
+            <input value={state.role} onChange={e=>setState({...state,role:e.target.value})} className="w-full p-2 rounded bg-gray-900 text-white text-sm mb-2"/>
+
+            <label className="text-xs text-gray-400">Handle</label>
+            <input value={state.handle} onChange={e=>setState({...state,handle:e.target.value})} className="w-full p-2 rounded bg-gray-900 text-white text-sm mb-2"/>
+
+            <label className="text-xs text-gray-400">Short tagline</label>
+            <input value={state.tag} onChange={e=>setState({...state,tag:e.target.value})} className="w-full p-2 rounded bg-gray-900 text-white text-sm mb-3"/>
+
+            <div className="text-xs text-gray-400 mb-2">Avatar</div>
+            <div className="flex items-center gap-2 mb-2">
+              {["circle","square","hex","ring"].map(id=>(
+                <button key={id} onClick={()=>setState(s=>({...s,avatarType:id,avatarImg:null}))} className={`w-10 h-10 rounded flex items-center justify-center ${state.avatarType===id ? 'ring-2 ring-indigo-400' : 'bg-gray-900'}`}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="white" strokeWidth="1"/></svg>
+                </button>
+              ))}
+              <label className="px-3 py-2 rounded bg-gray-900 cursor-pointer text-sm">
+                <input type="file" accept="image/*" onChange={handleAvatarUpload} style={{display:'none'}} ref={fileRef}/>Upload
+              </label>
+            </div>
+
+            <div className="mb-3">
+              <div className="text-xs text-gray-400 mb-1">Avatar color</div>
+              <input type="color" value={state.avatarColor} onChange={e=>setState(s=>({...s,avatarColor:e.target.value}))} className="w-12 h-10 p-0 border rounded"/>
+            </div>
+
+            <div className="mb-3">
+              <div className="text-xs text-gray-400 mb-1">Background presets</div>
+              <div className="flex flex-wrap gap-2">
+                {PRESETS.map(p=>(
+                  <button key={p.title} onClick={()=>applyPreset(p)} className="px-2 py-2 rounded border bg-gray-800 text-xs">{p.title}</button>
+                ))}
+              </div>
+              <div className="flex items-center gap-2 mt-2">
+                <input type="color" value={state.c1} onChange={e=>setState(s=>({...s,c1:e.target.value}))} className="w-10 h-10 p-0 border rounded"/>
+                <input type="color" value={state.c2} onChange={e=>setState(s=>({...s,c2:e.target.value}))} className="w-10 h-10 p-0 border rounded"/>
+                <div className="text-xs text-gray-400">Pick two colors</div>
+              </div>
+            </div>
+
+            <div className="mb-3">
+              <label className="text-xs text-gray-400">Font</label>
+              <select value={state.fontKey} onChange={e=>setState(s=>({...s,fontKey:e.target.value}))} className="w-full p-2 rounded bg-gray-900 text-sm mb-2">
+                {FONTS.map(f=> <option key={f.key} value={f.key}>{f.label}</option>)}
+              </select>
+            </div>
+
+            <div>
+              <label className="text-xs text-gray-400">Export size</label>
+              <select value={downloadSize} onChange={e=>setDownloadSize(e.target.value)} className="w-full mt-1 p-2 rounded bg-gray-900 text-sm">
+                <option value="1600x1000">1600×1000 (desktop)</option>
+                <option value="1080x1080">1080×1080 (square)</option>
+                <option value="1200x628">1200×628 (social)</option>
+                <option value="1080x1920">1080×1920 (mobile wallpaper)</option>
+              </select>
+              <button onClick={()=>downloadCard(downloadSize)} className="w-full mt-3 px-3 py-2 rounded bg-indigo-600 text-white touch-lg">Download PNG</button>
+            </div>
+          </div>
+
+          {/* Middle + Right: Preview */}
+          <div className="md:col-span-2 space-y-4">
+            <div className="bg-gradient-to-br from-black/20 to-transparent rounded-lg p-4">
+              <div className="flex justify-center mb-4">
+                <div className="preview-card" style={{ width:'740px', height:'460px', borderRadius:20, overflow:'hidden', background:`linear-gradient(135deg, ${state.c1}, ${state.c2})` }}>
+                  <div style={{ position:'absolute', left:0, top:0, width:'100%', height:'100%', opacity:0.08, backgroundSize:'80px 80px', backgroundImage:'linear-gradient(#000 1px, transparent 1px), linear-gradient(90deg,#000 1px, transparent 1px)'}} />
+                  <div style={{ position:'absolute', left:24, top:36, display:'flex', alignItems:'center', gap:20 }}>
+                    <div style={{ width:140, height:140, borderRadius:999, background:'rgba(255,255,255,0.08)', display:'flex', alignItems:'center', justifyContent:'center', overflow:'hidden' }}>
+                      {state.avatarImg ? <img src={state.avatarImg} style={{ width:'100%', height:'100%', objectFit:'cover' }} /> : (
+                        <svg width="110" height="110" viewBox="0 0 120 120" fill="none">
+                          {state.avatarType==='circle' && <circle cx="60" cy="60" r="48" fill={state.avatarColor} />}
+                          {state.avatarType==='square' && <rect x="16" y="16" width="88" height="88" rx="14" fill={state.avatarColor} />}
+                          {state.avatarType==='hex' && <path d="M60 12 L98 34 L98 86 L60 108 L22 86 L22 34 Z" fill={state.avatarColor} />}
+                          {state.avatarType==='ring' && <g fill={state.avatarColor}><circle cx="60" cy="60" r="48" /><circle cx="60" cy="60" r="28" fill="rgba(0,0,0,0.25)"/></g>}
+                        </svg>
+                      )}
+                    </div>
+
+                    <div style={{ color:'#fff' }}>
+                      <div style={{ fontSize: state.name.length > 18 ? 28 : 34, fontWeight:700 }}>{state.name}</div>
+                      <div style={{ marginTop:6, fontSize:18, opacity:0.95 }}>{state.role}</div>
+                      <div style={{ marginTop:6, fontSize:16, opacity:0.85 }}>{state.handle}</div>
+                      {state.tag && <div style={{ marginTop:12, fontSize:14, opacity:0.85, maxWidth:420 }}>{state.tag}</div>}
+                    </div>
+                  </div>
+
+                  <div style={{ position:'absolute', right:24, bottom:20, color:'rgba(255,255,255,0.85)', fontWeight:600 }}>Gensyn</div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <div className="text-xs text-gray-400">Live preview — mobile-ready</div>
+                <div className="flex gap-2">
+                  <button onClick={copyCSS} className="px-3 py-2 bg-gray-800 rounded text-sm touch-lg">Copy CSS</button>
+                  <button onClick={()=>{ setState(s=>({...s, c1:'#0f172a', c2:'#0ea5e9'})); }} className="px-3 py-2 bg-gray-800 rounded text-sm touch-lg">Reset Colors</button>
+                </div>
+              </div>
+            </div>
+
+            {/* bottom row: export / QR / JSON */}
+            <div className="bg-gray-800 rounded-lg p-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <button onClick={exportJSON} className="px-3 py-2 rounded bg-gray-700 text-sm">Export JSON</button>
+                <label className="px-3 py-2 rounded bg-gray-700 cursor-pointer text-sm">
+                  <input type="file" accept=".json" style={{display:'none'}} onChange={handleFileImport}/>
+                  Import File
+                </label>
+                <textarea ref={importRef} placeholder="Paste JSON to import" className="ml-3 p-2 rounded bg-gray-900 text-xs w-64" rows="1"></textarea>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <div>
+                  {qrDataUrl ? <img src={qrDataUrl} alt="qr" className="w-20 h-20 rounded bg-white p-1"/> : <div className="text-xs text-gray-400">QR: none</div>}
+                </div>
+                <div className="text-xs text-gray-400">{uiMsg}</div>
+                <div className="flex gap-2">
+                  <button onClick={generateQR} className="px-3 py-2 rounded bg-gray-700 text-sm">Generate QR</button>
+                  <button onClick={shareLink} className="px-3 py-2 rounded bg-indigo-600 text-white">Copy share link</button>
+                </div>
+              </div>
+            </div>
+
+          </div>
+        </div>
+
+      </div>
+    </div>
+  );
+}
+
+/* small helper for copy used by multiple funcs */
+async function copyToClipboard(text){ try{ await navigator.clipboard.writeText(text); return true; }catch{ return false; } }
+function exportJSON(){ const s = loadLocal() || {}; const payload = JSON.stringify(s, null, 2); copyToClipboard(payload).then(ok=>alert(ok?"JSON copied to clipboard":"Copy failed")); }
+
+/* extra helpers for rendering */
+function fitFontToWidth(ctx, text, maxWidth, maxSize, minSize, fontCss){
+  let size = maxSize; ctx.font = `${size}px ${fontCss}`;
+  while(size>minSize && ctx.measureText(text).width > maxWidth){ size -= 2; ctx.font = `${size}px ${fontCss}`; }
+  return size;
+}
+function roundRect(ctx,x,y,w,h,r,fill){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); if(fill) ctx.fill(); }
+function wrapText(ctx, text, x, y, maxWidth, lineHeight){ const words = text.split(' '); let line=''; for(let n=0;n<words.length;n++){ const testLine = line + words[n] + ' '; const testWidth = ctx.measureText(testLine).width; if(testWidth > maxWidth && n>0){ ctx.fillText(line, x, y); line = words[n] + ' '; y += lineHeight; } else line = testLine; } ctx.fillText(line, x, y); }
+function loadImage(src){ return new Promise((res,rej)=>{ const img = new Image(); img.crossOrigin='anonymous'; img.onload = ()=>res(img); img.onerror = ()=>rej(); img.src = src; }); }
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
